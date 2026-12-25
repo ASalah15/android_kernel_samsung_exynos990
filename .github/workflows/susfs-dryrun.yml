@@ -1,0 +1,67 @@
+name: SUSFS patch dry-run (no build)
+
+# Tests whether simonpunk's SUSFS (kernel-4.19) patches apply cleanly to this
+# tree. Nothing is built or modified permanently. Read the log + artifact.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dryrun:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout kernel tree (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Is SUSFS already in this tree?
+        run: |
+          {
+            echo "== branch/commit =="; git log -1 --oneline
+            echo "== susfs files =="; ls fs/susfs.c include/linux/susfs.h 2>&1 || true
+            echo "== KSU submodule =="; git submodule status || true
+            echo "== susfs mentions in KernelSU-Next =="
+            grep -rli susfs KernelSU-Next 2>/dev/null | head -20 || true
+            echo "== susfs mentions in fs/ =="
+            grep -rli susfs fs 2>/dev/null | head -20 || true
+            echo "== defconfig KSU lines =="
+            grep -n -i -E 'KSU' arch/arm64/configs/exynos9830_defconfig || true
+          } 2>&1 | tee report.txt
+
+      - name: Get SUSFS patches (kernel-4.19 branch)
+        run: |
+          git clone --depth 1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs 2>&1 | tee -a report.txt
+          echo "== patch files ==" | tee -a report.txt
+          find /tmp/susfs/kernel_patches -type f | tee -a report.txt
+
+      - name: Dry-run kernel patch
+        run: |
+          set +e
+          cd "$GITHUB_WORKSPACE"
+          P=$(find /tmp/susfs/kernel_patches -maxdepth 1 -name '50_add_susfs_in_kernel*.patch' | head -1)
+          echo "== kernel patch: $P ==" | tee -a report.txt
+          patch -p1 --dry-run --forward < "$P" 2>&1 | tee -a report.txt
+          echo "kernel patch dry-run exit: ${PIPESTATUS[0]}" | tee -a report.txt
+          exit 0
+
+      - name: Dry-run KernelSU-Next patch
+        run: |
+          set +e
+          cd "$GITHUB_WORKSPACE/KernelSU-Next" 2>/dev/null || { echo "no KernelSU-Next dir" | tee -a ../report.txt; exit 0; }
+          P=$(find /tmp/susfs/kernel_patches -name '10_enable_susfs_for_ksu*.patch' | head -1)
+          echo "== ksu patch: $P ==" | tee -a ../report.txt
+          patch -p1 --dry-run --forward < "$P" 2>&1 | tee -a ../report.txt
+          echo "ksu patch dry-run exit: ${PIPESTATUS[0]}" | tee -a ../report.txt
+          exit 0
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: susfs-dryrun-report
+          path: report.txt
