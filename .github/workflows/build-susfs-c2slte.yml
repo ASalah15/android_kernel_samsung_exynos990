@@ -1,0 +1,94 @@
+name: Build Susfs c2slte (with selinux fix)
+
+# Builds the Susfs branch for c2slte (N985F) and cherry-picks the upstream
+# SELinux fix (b96ed32) from bpf111. Manual run only.
+# Run it from the Actions tab and choose branch: Susfs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MODEL: c2slte
+  FIX_COMMIT: b96ed32
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout source (full history)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Show what we are building
+        run: |
+          git log -1 --oneline
+          ls fs/susfs.c include/linux/susfs.h
+          git submodule status
+
+      - name: Cherry-pick SELinux fix
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin bpf111 || true
+          git cat-file -t "$FIX_COMMIT" || { echo "::error::fix commit $FIX_COMMIT not found in this repo"; exit 1; }
+          if git cherry-pick "$FIX_COMMIT"; then
+            echo "Cherry-pick OK"
+          else
+            echo "::error::Cherry-pick conflicted - see log"
+            git status --short | head -30
+            git cherry-pick --abort || true
+            exit 1
+          fi
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          sudo apt clean
+
+      - name: Install build dependencies
+        run: |
+          sudo apt update
+          DEBIAN_FRONTEND=noninteractive sudo apt install -yq \
+            p7zip-full jq attr ccache clang ffmpeg golang \
+            libbrotli-dev libgtest-dev libprotobuf-dev libunwind-dev libpcre2-dev \
+            libzstd-dev lld protobuf-compiler webp \
+            curl xxd patchelf flex bison libarchive-tools build-essential pcre2-utils zip
+          sudo modprobe erofs f2fs || true
+
+      - name: Check SUSFS config in defconfig
+        run: |
+          grep -n -E 'CONFIG_KSU|SUSFS' arch/arm64/configs/exynos9830_defconfig || true
+
+      - name: Build kernel
+        run: |
+          chmod +x build.sh
+          ./build.sh -m "$MODEL" -k y -r n 2>&1 | tee build.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Check SUSFS survived in final .config
+        run: |
+          CFG=$(find . -name .config -path '*out*' | head -1)
+          echo "config: $CFG"
+          grep -E 'CONFIG_KSU|SUSFS' "$CFG" || true
+          ls -lh build/out/$MODEL/ || true
+
+      - name: Upload kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-susfs-c2slte-${{ github.run_number }}
+          path: build/out/${{ env.MODEL }}/*.zip
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_number }}
+          path: build.log
+          if-no-files-found: ignore
