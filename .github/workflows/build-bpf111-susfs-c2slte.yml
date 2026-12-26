@@ -13,7 +13,7 @@ permissions:
 
 env:
   MODEL: c2slte
-  SUSFS_BRANCH: Susfs
+  SUSFS_BRANCH: susfs
 
 jobs:
   build:
