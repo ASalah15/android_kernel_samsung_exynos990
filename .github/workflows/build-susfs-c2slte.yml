@@ -1,18 +1,23 @@
-name: Build Susfs c2slte (with selinux fix)
+name: Build Susfs c2slte (with upstream fixes)
 
-# Builds the Susfs branch for c2slte (N985F) and cherry-picks the upstream
-# SELinux fix (b96ed32) from bpf111. Manual run only.
+# Builds the Susfs branch for c2slte (N985F) and cherry-picks selected
+# upstream fixes from bpf111, one by one. A commit that conflicts is
+# skipped (not fatal). The list is editable when you press Run workflow.
 # Run it from the Actions tab and choose branch: Susfs
 
 on:
   workflow_dispatch:
+    inputs:
+      commits:
+        description: "Commits to cherry-pick, in order, space separated (empty = none)"
+        type: string
+        default: "c279f77 b96ed32 c3a330b 197a210"
 
 permissions:
   contents: read
 
 env:
   MODEL: c2slte
-  FIX_COMMIT: b96ed32
 
 jobs:
   build:
@@ -31,20 +36,38 @@ jobs:
           ls fs/susfs.c include/linux/susfs.h
           git submodule status
 
-      - name: Cherry-pick SELinux fix
+      - name: Cherry-pick upstream fixes (skip on conflict)
+        env:
+          COMMITS: ${{ inputs.commits }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin bpf111 || true
-          git cat-file -t "$FIX_COMMIT" || { echo "::error::fix commit $FIX_COMMIT not found in this repo"; exit 1; }
-          if git cherry-pick "$FIX_COMMIT"; then
-            echo "Cherry-pick OK"
-          else
-            echo "::error::Cherry-pick conflicted - see log"
-            git status --short | head -30
-            git cherry-pick --abort || true
-            exit 1
-          fi
+          APPLIED=""
+          SKIPPED=""
+          for c in $COMMITS; do
+            if ! git cat-file -e "$c^{commit}" 2>/dev/null; then
+              echo "::warning::$c not found - skipped"
+              SKIPPED="$SKIPPED $c(not-found)"
+              continue
+            fi
+            SUBJ=$(git log -1 --format=%s "$c")
+            if git cherry-pick "$c" >/tmp/cp.log 2>&1; then
+              echo "APPLIED $c  $SUBJ"
+              APPLIED="$APPLIED $c"
+            else
+              echo "::warning::CONFLICT $c  $SUBJ - skipped"
+              cat /tmp/cp.log | tail -5
+              git cherry-pick --abort || true
+              SKIPPED="$SKIPPED $c(conflict)"
+            fi
+          done
+          {
+            echo "## Cherry-pick result"
+            echo "- Applied: ${APPLIED:-none}"
+            echo "- Skipped: ${SKIPPED:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          git log --oneline -8
 
       - name: Free disk space
         run: |
