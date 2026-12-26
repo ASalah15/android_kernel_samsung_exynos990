@@ -1,0 +1,99 @@
+name: Build bpf111 + Artisan KSU-Next (c2slte)
+
+# Builds bpf111 (newest base, SUSFS kernel files already present) but swaps the
+# KernelSU-Next submodule to the exact fork+commit used by the Susfs branch,
+# only inside the CI checkout (nothing is committed).
+# Run from the Actions tab and choose branch: bpf111
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MODEL: c2slte
+  SUSFS_BRANCH: Susfs
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout source (full history)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Show base
+        run: |
+          git log -1 --oneline
+          ls fs/susfs.c include/linux/susfs.h
+          git submodule status
+
+      - name: Swap KernelSU-Next to the Susfs-branch fork and commit
+        run: |
+          set -e
+          git fetch origin "$SUSFS_BRANCH"
+          SUBC=$(git ls-tree "origin/$SUSFS_BRANCH" KernelSU-Next | awk '{print $3}')
+          URL=$(git show "origin/$SUSFS_BRANCH:.gitmodules" | grep -m1 'url' | awk '{print $3}')
+          echo "Susfs branch KSU-Next: $URL @ $SUBC"
+          test -n "$SUBC" && test -n "$URL"
+          cd KernelSU-Next
+          git remote set-url origin "$URL"
+          git fetch origin || true
+          git fetch origin "$SUBC" || true
+          git checkout -f "$SUBC"
+          git log -1 --oneline
+          echo "## KSU-Next swapped" >> "$GITHUB_STEP_SUMMARY"
+          echo "- $URL @ $SUBC" >> "$GITHUB_STEP_SUMMARY"
+          echo "== susfs mentions in KernelSU-Next ==" 
+          grep -rli susfs . 2>/dev/null | head -20 || true
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          sudo apt clean
+
+      - name: Install build dependencies
+        run: |
+          sudo apt update
+          DEBIAN_FRONTEND=noninteractive sudo apt install -yq \
+            p7zip-full jq attr ccache clang ffmpeg golang \
+            libbrotli-dev libgtest-dev libprotobuf-dev libunwind-dev libpcre2-dev \
+            libzstd-dev lld protobuf-compiler webp \
+            curl xxd patchelf flex bison libarchive-tools build-essential pcre2-utils zip
+          sudo modprobe erofs f2fs || true
+
+      - name: Check SUSFS config in defconfig
+        run: |
+          grep -n -E 'CONFIG_KSU|SUSFS' arch/arm64/configs/exynos9830_defconfig || true
+
+      - name: Build kernel
+        run: |
+          chmod +x build.sh
+          ./build.sh -m "$MODEL" -k y -r n 2>&1 | tee build.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Check SUSFS survived in final .config
+        run: |
+          CFG=$(find . -name .config -path '*out*' | head -1)
+          echo "config: $CFG"
+          grep -E 'CONFIG_KSU|SUSFS' "$CFG" || true
+          ls -lh build/out/$MODEL/ || true
+
+      - name: Upload kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-bpf111-ksu-fork-c2slte-${{ github.run_number }}
+          path: build/out/${{ env.MODEL }}/*.zip
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_number }}
+          path: build.log
+          if-no-files-found: ignore
