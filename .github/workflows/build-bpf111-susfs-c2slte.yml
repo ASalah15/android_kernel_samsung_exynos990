@@ -13,7 +13,7 @@ permissions:
 
 env:
   MODEL: c2slte
-  SUSFS_BRANCH: susfs
+  SUSFS_BRANCH: Susfs
 
 jobs:
   build:
@@ -51,6 +51,37 @@ jobs:
           echo "== susfs mentions in KernelSU-Next ==" 
           grep -rli susfs . 2>/dev/null | head -20 || true
 
+      - name: Make local ksu_handle_devpts stub weak (avoid duplicate symbol)
+        run: |
+          grep -n "ksu_handle_devpts" fs/devpts/inode.c || true
+          python3 - <<'PY'
+          import re, sys
+          p = 'fs/devpts/inode.c'
+          s = open(p).read().split('\n')
+          rt = r'(?:int|void|long|bool)'
+          done = False
+          for i, l in enumerate(s):
+              if l.rstrip().endswith(';'):
+                  continue
+              direct = re.match(r'^\s*(?:(?:extern|noinline|__maybe_unused)\s+)*' + rt + r'\s+ksu_handle_devpts\s*\(', l)
+              kstyle = (re.match(r'^\s*ksu_handle_devpts\s*\(', l) and i > 0
+                        and re.match(r'^\s*' + rt + r'\s*$', s[i-1]))
+              if direct or kstyle:
+                  if '__weak' in l:
+                      print('already weak at line', i + 1)
+                      done = True
+                      break
+                  s[i] = re.sub(r'\bksu_handle_devpts\b', '__weak ksu_handle_devpts', l, count=1)
+                  print('patched line', i + 1, ':', s[i])
+                  done = True
+                  break
+          if not done:
+              print('::error::definition of ksu_handle_devpts not found in fs/devpts/inode.c')
+              sys.exit(1)
+          open(p, 'w').write('\n'.join(s))
+          PY
+          grep -n "ksu_handle_devpts" fs/devpts/inode.c || true
+
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
@@ -68,7 +99,7 @@ jobs:
 
       - name: Check SUSFS config in defconfig
         run: |
-          grep -n -E 'CONFIG_KSU|SUSFS' arch/arm64/configs/exynos9830_defconfig || true
+          grep -rn -E 'CONFIG_KSU|SUSFS' arch/arm64/configs/ --include='*c2slte*' --include='ksu*' --include='extreme*' || true
 
       - name: Build kernel
         run: |
